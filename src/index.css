@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap');
+@import url('[https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap](https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700;800&display=swap)');
 @import "tailwindcss";
 
 @theme {
@@ -11,6 +11,12 @@ body {
   background-color: #F3F2F1;
   color: #2D2D2D;
   margin: 0;
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
 }
 
 using UnityEngine;
