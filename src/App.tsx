@@ -5,8 +5,14 @@ import {
   MessageSquare, Mic, MicOff, Send, Clock, Star, TrendingUp, BookOpen,
   Users, Settings, LogOut, Menu, X, Bell, Search, Upload, Plus, Trash2,
   Download, Check, AlertCircle, Shield, Zap, Target, Layers, Calendar,
-  ExternalLink, Compass, GraduationCap, RefreshCw, Play, Filter, Copy, Gift
+  ExternalLink, Compass, GraduationCap, RefreshCw, Play, Filter, Copy, Gift,
+  ScanFace, Camera, ShieldCheck, Volume2, VolumeX
 } from 'lucide-react';
+import FaceCapture from './FaceCapture';
+import { InterviewCameraTile, DevicePreview, ReadinessRow } from './interviewMedia';
+import { useDeviceReadiness, useNow } from './media';
+import { useSpeechSynthesis, useSpeechRecognition, speechRecognitionSupported } from './speech';
+import { VERIFY_TTL_MS, isValidFaceRecord } from './face';
 
 // ============================================================================
 // 1. CONFIGURATION & DESIGN TOKENS (Indeed-inspired trustworthy palette)
@@ -22,6 +28,7 @@ const PLAN_CONFIG = {
     resumeBuildsLimit: 1,
     historyLimit: 5,
     feedbackLevel: 'basic', // basic | detailed
+    buddyFreePerMonth: 0,
     allRoles: false,
     improvementPlan: false,
     growthRoadmap: false,
@@ -40,6 +47,7 @@ const PLAN_CONFIG = {
     resumeBuildsLimit: Infinity,
     historyLimit: Infinity,
     feedbackLevel: 'detailed',
+    buddyFreePerMonth: 0,
     allRoles: true,
     improvementPlan: false,
     growthRoadmap: false,
@@ -52,11 +60,12 @@ const PLAN_CONFIG = {
     price: 699,
     priceLabel: '₹699',
     period: '/month',
-    tagline: 'Unlimited AI mock interviews + 30-day growth roadmap',
+    tagline: 'Unlimited AI mock interviews, 30-day growth roadmap + a free 1:1 expert session every month',
     interviewsPerMonth: Infinity,
     resumeBuildsLimit: Infinity,
     historyLimit: Infinity,
     feedbackLevel: 'detailed',
+    buddyFreePerMonth: 1,
     allRoles: true,
     improvementPlan: true,
     growthRoadmap: true,
@@ -607,6 +616,17 @@ export default function App() {
   const [interviewPresetJob, setInterviewPresetJob] = useState(null);
   const [upgradeModalPlan, setUpgradeModalPlan] = useState(null);
 
+  // Face ID: numeric face templates (never photos), keyed by account email.
+  // Demo storage = this browser's localStorage; production should be server-side.
+  const [faces, setFaces] = useState(() => loadState('faces', {}));
+  // In memory only, so every new session has to verify again.
+  const [faceVerifiedAt, setFaceVerifiedAt] = useState(null);
+  // Shown right after login: 'enroll' (first time) or 'verify' (returning).
+  const [faceGate, setFaceGate] = useState(null);
+
+  // Free monthly Interview Buddy sessions already used: { [email]: { month, count } }
+  const [buddyFree, setBuddyFree] = useState(() => loadState('buddyFree', {}));
+
   // Persist updates to localStorage
   useEffect(() => {
     localStorage.setItem('hiremate_user', JSON.stringify(currentUser));
@@ -635,6 +655,12 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem('hiremate_profileChecklist', JSON.stringify(profileChecklist));
   }, [profileChecklist]);
+  useEffect(() => {
+    localStorage.setItem('hiremate_faces', JSON.stringify(faces));
+  }, [faces]);
+  useEffect(() => {
+    localStorage.setItem('hiremate_buddyFree', JSON.stringify(buddyFree));
+  }, [buddyFree]);
 
   const showToast = (message, type = 'info') => {
     setToast({ message, type });
@@ -671,6 +697,10 @@ export default function App() {
         email: userObj.email,
       },
     }));
+    // Face ID step right after sign-in: set it up the first time, verify afterwards.
+    const faceKey = (userObj.email || '').toLowerCase();
+    setFaceVerifiedAt(null);
+    setFaceGate(isValidFaceRecord(faces[faceKey]) ? 'verify' : 'enroll');
     const dest = customTarget || intendedRoute || '/app/home';
     setIntendedRoute(null);
     setLoginNotice('');
@@ -680,6 +710,8 @@ export default function App() {
 
   const handleLogout = () => {
     setCurrentUser(null);
+    setFaceGate(null);
+    setFaceVerifiedAt(null);
     localStorage.removeItem('hiremate_user');
     setRoute('/');
     showToast('You have been logged out.', 'info');
@@ -688,6 +720,39 @@ export default function App() {
   // Derived plan & quota calculations
   const activePlanKey = currentUser?.plan || 'Free';
   const activePlan = PLAN_CONFIG[activePlanKey] || PLAN_CONFIG.Free;
+
+  // Face ID + free monthly Interview Buddy session (per account, per calendar month)
+  const userKey = (currentUser?.email || '').toLowerCase();
+  const faceRecord = isValidFaceRecord(faces[userKey]) ? faces[userKey] : null;
+  const nowDate = new Date();
+  const monthKey = `${nowDate.getFullYear()}-${String(nowDate.getMonth() + 1).padStart(2, '0')}`;
+  const buddyFreeUsed = buddyFree[userKey]?.month === monthKey ? buddyFree[userKey].count : 0;
+  const buddyFreeLeft = Math.max(0, (activePlan.buddyFreePerMonth || 0) - buddyFreeUsed);
+
+  const handleFaceEnrolled = ({ descriptors }) => {
+    setFaces((prev) => ({
+      ...prev,
+      [userKey]: { version: 1, enrolledAt: new Date().toISOString(), descriptors },
+    }));
+    setFaceVerifiedAt(Date.now());
+    showToast('Face ID is set up. Only you can take interviews on this profile.', 'success');
+  };
+  const handleFaceVerified = () => {
+    setFaceVerifiedAt(Date.now());
+    showToast('Identity verified.', 'success');
+  };
+  const handleFaceRemoved = () => {
+    setFaces((prev) => {
+      const next = { ...prev };
+      delete next[userKey];
+      return next;
+    });
+    setFaceVerifiedAt(null);
+    showToast('Face ID data deleted from this browser.', 'info');
+  };
+  const redeemBuddyFree = () => {
+    setBuddyFree((prev) => ({ ...prev, [userKey]: { month: monthKey, count: buddyFreeUsed + 1 } }));
+  };
 
   const interviewsLeft =
     activePlan.interviewsPerMonth === Infinity
@@ -777,6 +842,33 @@ export default function App() {
   }
 
   // ==========================================================================
+  // 5b. FACE ID STEP (right after login)
+  // ==========================================================================
+  if (currentUser && faceGate) {
+    return (
+      <FaceGateScreen
+        mode={faceGate}
+        currentUser={currentUser}
+        enrolled={faceRecord?.descriptors || []}
+        toast={toast}
+        onEnrolled={(result) => {
+          handleFaceEnrolled(result);
+          setFaceGate(null);
+        }}
+        onVerified={() => {
+          handleFaceVerified();
+          setFaceGate(null);
+        }}
+        onSkip={() => {
+          setFaceGate(null);
+          showToast('Face ID is required before every interview. You can do it from the interview page.', 'info');
+        }}
+        onLogout={handleLogout}
+      />
+    );
+  }
+
+  // ==========================================================================
   // 6. PROTECTED APP SHELL (/app/*)
   // ==========================================================================
   return (
@@ -790,6 +882,7 @@ export default function App() {
       interviewsLeft={interviewsLeft}
       resumeBuildsLeft={resumeBuildsLeft}
       usage={usage}
+      buddyFreeLeft={buddyFreeLeft}
       profileCompletionPct={profileCompletionPct}
       toast={toast}
       upgradeModalPlan={upgradeModalPlan}
@@ -835,6 +928,10 @@ export default function App() {
           setResumeDraft={setResumeDraft}
           presetJob={interviewPresetJob}
           clearPresetJob={() => setInterviewPresetJob(null)}
+          faceRecord={faceRecord}
+          faceVerifiedAt={faceVerifiedAt}
+          onFaceEnrolled={handleFaceEnrolled}
+          onFaceVerified={handleFaceVerified}
           navigate={navigate}
           showToast={showToast}
           setUpgradeModalPlan={setUpgradeModalPlan}
@@ -907,6 +1004,9 @@ export default function App() {
 
       {route === '/app/interview-buddy' && (
         <InterviewBuddyPage
+          activePlan={activePlan}
+          buddyFreeLeft={buddyFreeLeft}
+          onRedeemBuddyFree={redeemBuddyFree}
           usage={usage}
           setUsage={setUsage}
           bookedSessions={bookedSessions}
@@ -940,9 +1040,68 @@ export default function App() {
           currentUser={currentUser}
           onLogout={handleLogout}
           showToast={showToast}
+          faceRecord={faceRecord}
+          faceVerifiedAt={faceVerifiedAt}
+          onFaceEnrolled={handleFaceEnrolled}
+          onFaceVerified={handleFaceVerified}
+          onFaceRemoved={handleFaceRemoved}
         />
       )}
     </AppShell>
+  );
+}
+
+// ============================================================================
+// FACE ID STEP — shown right after login (enroll the first time, verify after)
+// ============================================================================
+function FaceGateScreen({ mode, currentUser, enrolled, toast, onEnrolled, onVerified, onSkip, onLogout }) {
+  const isEnroll = mode === 'enroll';
+  return (
+    <div className="min-h-screen bg-[#F3F2F1] flex flex-col">
+      {toast && (
+        <div className="fixed bottom-5 right-5 z-50 bg-[#003A9B] text-white px-4 py-3 rounded-lg shadow-lg text-sm">
+          {toast.message}
+        </div>
+      )}
+      <header className="bg-white border-b border-[#E4E2E0] px-6 h-16 flex items-center justify-between">
+        <HireMateLogo />
+        <button onClick={onLogout} className="text-xs font-semibold text-[#6F6F6F] hover:text-[#2D2D2D]">
+          Not you? Log out
+        </button>
+      </header>
+
+      <div className="flex-1 flex items-center justify-center p-4 py-8">
+        <div className="w-full max-w-md bg-white rounded-xl border border-[#E4E2E0] shadow-md p-6 sm:p-8 space-y-5">
+          <div>
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#E8F0FC] text-[#2557A7] text-[11px] font-bold font-heading mb-3">
+              <ShieldCheck className="w-3.5 h-3.5" /> Face ID
+            </div>
+            <h1 className="text-2xl font-bold text-[#2D2D2D]">
+              {isEnroll ? 'Set up Face ID' : `Verify it’s you, ${String(currentUser?.name || '').split(' ')[0]}`}
+            </h1>
+            <p className="text-sm text-[#6F6F6F] mt-1">
+              {isEnroll
+                ? 'Register your face once. After that, only you can give interviews on this profile.'
+                : 'Quick face check to confirm this is your profile.'}
+            </p>
+          </div>
+
+          <FaceCapture
+            mode={mode}
+            enrolled={enrolled}
+            onSuccess={isEnroll ? onEnrolled : onVerified}
+          />
+
+          <button
+            type="button"
+            onClick={onSkip}
+            className="w-full text-center text-xs font-semibold text-[#6F6F6F] hover:text-[#2557A7]"
+          >
+            Skip for now — interviews stay locked until you {isEnroll ? 'set this up' : 'verify'}
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -1418,7 +1577,7 @@ function LandingPage({ currentUser, navigate, onSignup, toast }) {
               { icon: BarChart3, title: 'Benchmark Scoring', desc: '6-dimension scorecards with peer percentiles and longitudinal progress tracking.' },
               { icon: FileText, title: 'ATS Resume Builder', desc: 'Auto-captures skills you mentioned in interviews so you can add them in 1 click.' },
               { icon: Briefcase, title: 'Dynamic Placement Matches', desc: 'Open roles ranked by live match % that updates as your interview scores rise.' },
-              { icon: Users, title: '1:1 Interview Buddy', desc: 'Book live mock rounds with industry mentors—50% off your very first session.' },
+              { icon: Users, title: '1:1 Interview Buddy', desc: 'Book live mock rounds with industry mentors—50% off your first session, and 1 free session every month on Premium.' },
             ].map((f, idx) => {
               const Icon = f.icon;
               return (
@@ -1737,6 +1896,8 @@ function PricingPage({ currentUser, activePlanKey, navigate, onSelectPlan, toast
     { label: 'Placement job suggestions', free: 'Limited', pro: 'Full live matches', premium: 'Full live matches' },
     { label: 'Interview records & history', free: 'Last 5 sessions', pro: 'Full history', premium: 'Full history' },
     { label: 'Interview Buddy (1:1 expert)', free: '50% off 1st session', pro: '50% off 1st session', premium: '50% off 1st session' },
+    { label: 'Free 1:1 Interview Buddy session', free: false, pro: false, premium: '1 free session / month' },
+    { label: 'Face ID identity check before interviews', free: true, pro: true, premium: true },
   ];
 
   const renderCell = (val) => {
@@ -1748,6 +1909,8 @@ function PricingPage({ currentUser, activePlanKey, navigate, onSelectPlan, toast
   const faqs = [
     { q: 'Can I upload my existing resume multiple times on the Free plan?', a: 'Yes! Uploading and analyzing your existing PDF/DOCX resumes is 100% unlimited across Free, Pro, and Premium plans. Only creating/exporting a new resume with our AI Resume Builder is limited to 1 free use on the Free plan.' },
     { q: 'How does the 50% discount on Interview Buddy work?', a: 'Every user on any plan gets 50% off their very first 1:1 live session with an industry expert (₹499 instead of ₹999). Subsequent sessions are billed at the standard ₹999 rate.' },
+    { q: 'What is the free monthly Interview Buddy session on Premium?', a: 'Premium members get one free 45-minute 1:1 live mock interview with an industry expert every calendar month. It is applied automatically when you book, resets on the 1st of each month, and unused sessions do not roll over. Your 50% off first-session offer stays available for any extra sessions.' },
+    { q: 'Why does HireMate ask for my face and camera?', a: 'Face ID makes sure only you can take interviews on your profile. You register once, then a quick camera check confirms it is you before each interview. We save a numeric face template, not your photo, and you can delete it any time in Settings. Your video is never recorded or uploaded.' },
     { q: 'Can I cancel or switch plans anytime?', a: 'Yes, all paid subscriptions are billed monthly and can be cancelled at any time without lock-in.' },
   ];
 
@@ -1925,6 +2088,7 @@ function AppShell({
   interviewsLeft,
   resumeBuildsLeft,
   usage,
+  buddyFreeLeft,
   profileCompletionPct,
   toast,
   upgradeModalPlan,
@@ -1956,7 +2120,7 @@ function AppShell({
     { path: '/app/overall-score', label: 'Overall Score', icon: Award },
     { path: '/app/placement', label: 'Placement', icon: Briefcase },
     { path: '/app/tech-blog', label: 'Tech Blog', icon: BookOpen },
-    { path: '/app/interview-buddy', label: 'Interview Buddy', icon: Users, tag: '50% OFF' },
+    { path: '/app/interview-buddy', label: 'Interview Buddy', icon: Users, tag: buddyFreeLeft > 0 ? '1 FREE' : '50% OFF' },
     { path: '/app/records', label: 'Records', icon: Clock },
     { path: '/app/profile', label: 'Profile', icon: User },
     { path: '/app/settings', label: 'Settings', icon: Settings },
@@ -2077,7 +2241,13 @@ function AppShell({
                   <div className="flex items-center justify-between text-xs px-1">
                     <span className="text-[#6F6F6F]">Interview Buddy</span>
                     <span className="font-semibold text-[#1B7F4B]">
-                      {usage.buddyDiscountUsed ? 'Standard ₹999/session' : '50% off 1st session'}
+                      {buddyFreeLeft > 0
+                        ? '1 free session this month'
+                        : activePlan.buddyFreePerMonth > 0
+                        ? 'Free session used · renews on the 1st'
+                        : usage.buddyDiscountUsed
+                        ? 'Standard ₹999/session'
+                        : '50% off 1st session'}
                     </span>
                   </div>
                 </div>
@@ -2894,6 +3064,10 @@ function InterviewPage({
   setResumeDraft,
   presetJob,
   clearPresetJob,
+  faceRecord,
+  faceVerifiedAt,
+  onFaceEnrolled,
+  onFaceVerified,
   navigate,
   showToast,
   setUpgradeModalPlan,
@@ -2919,9 +3093,47 @@ function InterviewPage({
   const [userInput, setUserInput] = useState('');
   const [aiTyping, setAiTyping] = useState(false);
   const [secondsElapsed, setSecondsElapsed] = useState(0);
-  const [isListening, setIsListening] = useState(false);
   const [generatedReport, setGeneratedReport] = useState(null);
   const chatEndRef = useRef(null);
+
+  // --- Face ID + camera/microphone readiness ---
+  const devices = useDeviceReadiness();
+  const now = useNow(15000);
+  const [faceModal, setFaceModal] = useState(null); // 'enroll' | 'verify' | null
+  const faceEnrolled = Boolean(faceRecord);
+  const faceFresh = faceEnrolled && faceVerifiedAt != null && now - faceVerifiedAt < VERIFY_TTL_MS;
+  const faceMinutesLeft = faceFresh ? Math.max(1, Math.ceil((VERIFY_TTL_MS - (now - faceVerifiedAt)) / 60000)) : 0;
+  const cameraReady = devices.camera === 'granted';
+  const micReady = devices.mic === 'granted';
+  const voiceInputSupported = speechRecognitionSupported();
+
+  // --- Voice: interviewer speaks (TTS), candidate answers by voice (STT) ---
+  const tts = useSpeechSynthesis();
+  const [voiceOn, setVoiceOn] = useState(true); // interviewer reads questions aloud
+  const [micOn, setMicOn] = useState(true); // listen for spoken answers
+  const [interim, setInterim] = useState('');
+  const [micNotice, setMicNotice] = useState('');
+  const voiceOnRef = useRef(true);
+  const micOnRef = useRef(true);
+  const spokenIdx = useRef(-1);
+  const stt = useSpeechRecognition({
+    lang: 'en-IN',
+    onFinal: (text) => setUserInput((prev) => (prev ? `${prev} ${text}` : text)),
+    onInterim: setInterim,
+    onError: (code) => {
+      micOnRef.current = false;
+      setMicOn(false);
+      setMicNotice(
+        code === 'not-allowed' || code === 'service-not-allowed'
+          ? 'Microphone is blocked. Allow it in the address bar, or type your answers.'
+          : code === 'audio-capture'
+          ? 'No microphone found. Type your answers instead.'
+          : code === 'network'
+          ? 'Voice typing needs an internet connection. Type your answers instead.'
+          : 'Voice typing stopped. You can type your answers.'
+      );
+    },
+  });
 
   const TOTAL_QUESTIONS = 5;
 
@@ -2949,11 +3161,68 @@ function InterviewPage({
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, aiTyping]);
 
+  // Speak each new interviewer message, then (if the mic is on) listen for the answer.
+  useEffect(() => {
+    if (stage !== 'active') return;
+    const idx = messages.length - 1;
+    const last = messages[idx];
+    if (!last || last.sender !== 'ai' || idx <= spokenIdx.current) return;
+    spokenIdx.current = idx;
+    stt.stop();
+    const listenNext = () => {
+      if (micOnRef.current) stt.start();
+    };
+    if (voiceOnRef.current && tts.supported) tts.speak(last.text, listenNext);
+    else listenNext();
+  }, [messages, stage]);
+
+  // Leaving the room (report screen) silences the voice and the mic.
+  useEffect(() => {
+    if (stage !== 'active') {
+      stt.stop();
+      tts.cancel();
+    }
+  }, [stage]);
+
+  // What the main button does next: Face ID → camera → start.
+  const nextStep = !faceEnrolled ? 'enroll' : !faceFresh ? 'verify' : !cameraReady ? 'devices' : 'start';
+
   const startInterview = () => {
     if (interviewsLeft === 0) {
       setUpgradeModalPlan('Pro');
       return;
     }
+    // Re-check at click time: the 10-minute window may have just run out.
+    const freshNow = faceEnrolled && faceVerifiedAt != null && Date.now() - faceVerifiedAt < VERIFY_TTL_MS;
+    if (!faceEnrolled) {
+      setFaceModal('enroll');
+      return;
+    }
+    if (!freshNow) {
+      setFaceModal('verify');
+      return;
+    }
+    if (!cameraReady) {
+      devices.request();
+      return;
+    }
+
+    devices.stopPreview(); // free the mic for speech recognition
+    const useMic = micReady && voiceInputSupported;
+    micOnRef.current = useMic;
+    setMicOn(useMic);
+    setMicNotice(
+      useMic
+        ? ''
+        : !voiceInputSupported
+        ? 'Voice answers are not supported in this browser. Type your answers; the interviewer will still speak.'
+        : 'Microphone is off. Type your answers, or turn the mic on.'
+    );
+    voiceOnRef.current = true;
+    setVoiceOn(true);
+    setInterim('');
+    setUserInput('');
+    spokenIdx.current = -1;
     setStage('active');
     setSecondsElapsed(0);
     setQIndex(0);
@@ -2965,29 +3234,40 @@ function InterviewPage({
     ]);
   };
 
-  // Optional Web Speech API Dictation
-  const toggleVoiceMic = () => {
-    const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) {
-      showToast('Voice dictation is not supported in this browser—please type your answer.', 'info');
+  const toggleMic = () => {
+    if (!voiceInputSupported) {
+      showToast('Voice answers need Chrome, Edge or Safari. You can type instead.', 'info');
       return;
     }
-    if (isListening) {
-      setIsListening(false);
-      return;
+    if (micOn) {
+      micOnRef.current = false;
+      setMicOn(false);
+      stt.stop();
+    } else {
+      micOnRef.current = true;
+      setMicOn(true);
+      setMicNotice('');
+      if (!tts.speaking) stt.start();
     }
-    const recognition = new SpeechRecognition();
-    recognition.lang = 'en-IN';
-    recognition.interimResults = false;
-    setIsListening(true);
-    recognition.onresult = (event) => {
-      const transcript = event.results[0][0].transcript;
-      setUserInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
-      setIsListening(false);
-    };
-    recognition.onerror = () => setIsListening(false);
-    recognition.onend = () => setIsListening(false);
-    recognition.start();
+  };
+
+  const toggleVoice = () => {
+    if (voiceOn) {
+      voiceOnRef.current = false;
+      setVoiceOn(false);
+      if (tts.speaking) {
+        tts.cancel();
+        if (micOnRef.current) stt.start();
+      }
+    } else {
+      voiceOnRef.current = true;
+      setVoiceOn(true);
+    }
+  };
+
+  const skipSpeaking = () => {
+    tts.cancel();
+    if (micOnRef.current) stt.start();
   };
 
   const finishAndGenerateReport = (finalMsgs) => {
@@ -3017,6 +3297,7 @@ function InterviewPage({
       duration: `${Math.floor(secondsElapsed / 60)}m ${secondsElapsed % 60}s`,
       overallScore: baseScore,
       percentile,
+      faceVerified: faceEnrolled,
       categories: {
         Communication: Math.min(96, baseScore + 3),
         'Role Knowledge': baseScore,
@@ -3068,6 +3349,9 @@ function InterviewPage({
   const handleSendAnswer = (e) => {
     e.preventDefault();
     if (!userInput.trim() || aiTyping) return;
+    stt.stop();
+    tts.cancel();
+    setInterim('');
     const answerText = userInput.trim();
     const updatedMsgs = [...messages, { sender: 'user', text: answerText }];
     setMessages(updatedMsgs);
@@ -3189,6 +3473,93 @@ function InterviewPage({
             </button>
           </div>
 
+          {/* Before you start: Face ID, camera, microphone */}
+          <div className="rounded-xl border border-[#E4E2E0] px-4">
+            <div className="pt-3 text-xs font-bold uppercase tracking-wider text-[#6F6F6F] font-heading">
+              Before you start
+            </div>
+            <div className="divide-y divide-[#E4E2E0]">
+              <ReadinessRow
+                icon={ScanFace}
+                title="Face ID"
+                tone={faceFresh ? 'ok' : 'warn'}
+                pill={faceFresh ? 'Verified' : faceEnrolled ? 'Verify now' : 'Not set up'}
+                detail={
+                  faceFresh
+                    ? `Confirmed it's you. Valid for about ${faceMinutesLeft} more min.`
+                    : faceEnrolled
+                    ? 'A quick face check confirms it’s you before each interview.'
+                    : 'Register your face once. After that, only you can take interviews on this profile.'
+                }
+                action={
+                  !faceFresh && (
+                    <button
+                      type="button"
+                      onClick={() => setFaceModal(faceEnrolled ? 'verify' : 'enroll')}
+                      className="px-4 py-1.5 rounded-full bg-[#2557A7] hover:bg-[#1D4486] text-white text-xs font-semibold font-heading"
+                    >
+                      {faceEnrolled ? 'Verify' : 'Set up'}
+                    </button>
+                  )
+                }
+              />
+              <ReadinessRow
+                icon={Camera}
+                title="Camera"
+                tone={cameraReady ? 'ok' : devices.camera === 'prompt' || devices.camera === 'unknown' ? 'warn' : 'bad'}
+                pill={
+                  cameraReady
+                    ? 'Allowed'
+                    : devices.camera === 'denied'
+                    ? 'Blocked'
+                    : ['missing', 'busy', 'unsupported', 'error'].includes(devices.camera)
+                    ? 'Unavailable'
+                    : 'Needs permission'
+                }
+                detail={
+                  cameraReady
+                    ? 'You’ll see yourself during the interview, like a video call. Nothing is recorded.'
+                    : devices.cameraMessage || 'Needed so you appear on camera during the interview.'
+                }
+                action={
+                  <button
+                    type="button"
+                    onClick={() => devices.request()}
+                    disabled={devices.busy}
+                    className="px-4 py-1.5 rounded-full border border-[#2557A7] text-[#2557A7] hover:bg-[#E8F0FC] text-xs font-semibold font-heading disabled:opacity-50"
+                  >
+                    {devices.busy ? 'Checking…' : cameraReady && micReady ? 'Test devices' : 'Allow camera & mic'}
+                  </button>
+                }
+              />
+              <ReadinessRow
+                icon={Mic}
+                title="Microphone & voice"
+                tone={micReady && voiceInputSupported ? 'ok' : 'warn'}
+                pill={
+                  micReady && voiceInputSupported
+                    ? 'Ready'
+                    : micReady
+                    ? 'Typing only'
+                    : devices.mic === 'denied'
+                    ? 'Blocked'
+                    : ['missing', 'busy', 'unsupported', 'error'].includes(devices.mic)
+                    ? 'Unavailable'
+                    : 'Needs permission'
+                }
+                detail={
+                  micReady && voiceInputSupported
+                    ? 'The interviewer reads each question aloud and your spoken answers are turned into text.'
+                    : micReady
+                    ? 'This browser can’t turn speech into text (use Chrome, Edge or Safari). The interviewer still speaks; type your answers.'
+                    : devices.micMessage || 'Optional. Without it you can still type your answers.'
+                }
+              />
+            </div>
+            <DevicePreview stream={devices.stream} />
+            <div className="h-3" />
+          </div>
+
           {interviewsLeft === 0 ? (
             <div className="p-4 rounded-xl bg-[#C62828]/10 border border-[#C62828]/30 flex flex-col sm:flex-row items-center justify-between gap-3">
               <span className="text-xs font-semibold text-[#C62828]">
@@ -3206,116 +3577,223 @@ function InterviewPage({
             <button
               type="button"
               onClick={startInterview}
-              className="w-full py-3.5 rounded-full bg-[#2557A7] hover:bg-[#1D4486] text-white font-semibold text-sm font-heading shadow-md flex items-center justify-center gap-2 transition-all"
+              disabled={devices.busy}
+              className="w-full py-3.5 rounded-full bg-[#2557A7] hover:bg-[#1D4486] disabled:opacity-60 text-white font-semibold text-sm font-heading shadow-md flex items-center justify-center gap-2 transition-all"
             >
-              <Play className="w-4 h-4 fill-current" /> Start Conversational AI Interview
+              {nextStep === 'enroll' && (<><ScanFace className="w-4 h-4" /> Set up Face ID to continue</>)}
+              {nextStep === 'verify' && (<><ScanFace className="w-4 h-4" /> Verify your face to continue</>)}
+              {nextStep === 'devices' && (<><Camera className="w-4 h-4" /> Allow camera &amp; microphone to continue</>)}
+              {nextStep === 'start' && (<><Play className="w-4 h-4 fill-current" /> Start Conversational AI Interview</>)}
             </button>
           )}
         </div>
+
+        <Modal
+          open={faceModal !== null}
+          onClose={() => setFaceModal(null)}
+          title={faceModal === 'enroll' ? 'Set up Face ID' : 'Verify it’s you'}
+        >
+          {faceModal && (
+            <FaceCapture
+              key={faceModal}
+              mode={faceModal}
+              enrolled={faceRecord?.descriptors || []}
+              onSuccess={(result) => {
+                if (faceModal === 'enroll') onFaceEnrolled(result);
+                else onFaceVerified(result);
+                devices.markGranted('camera'); // Face ID already got camera access
+                setFaceModal(null);
+              }}
+              onCancel={() => setFaceModal(null)}
+            />
+          )}
+        </Modal>
       </div>
     );
   }
 
-  // 2. ACTIVE CONVERSATIONAL ROOM
+  // 2. ACTIVE CONVERSATIONAL ROOM (video call style: camera, voice, chat)
   if (stage === 'active') {
     const mins = String(Math.floor(secondsElapsed / 60)).padStart(2, '0');
     const secs = String(secondsElapsed % 60).padStart(2, '0');
     return (
-      <div className="max-w-4xl mx-auto bg-white rounded-xl border border-[#E4E2E0] shadow-md flex flex-col h-[78vh] overflow-hidden animate-fadeIn">
-        {/* Room Header */}
-        <div className="px-5 py-3.5 bg-[#003A9B] text-white flex items-center justify-between">
-          <div>
-            <div className="text-xs font-bold font-heading flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-[#1B7F4B] animate-pulse" />
-              Live AI Interview • {role} ({experience})
+      <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_300px] gap-4 animate-fadeIn">
+        <div className="order-2 lg:order-1 bg-white rounded-xl border border-[#E4E2E0] shadow-md flex flex-col h-[78vh] overflow-hidden">
+          {/* Room Header */}
+          <div className="px-5 py-3.5 bg-[#003A9B] text-white flex items-center justify-between">
+            <div>
+              <div className="text-xs font-bold font-heading flex items-center gap-2">
+                <span className="w-2 h-2 rounded-full bg-[#1B7F4B] animate-pulse" />
+                Live AI Interview • {role} ({experience})
+              </div>
+              <div className="text-[11px] text-[#E8F0FC]">
+                Question {qIndex + 1} of {TOTAL_QUESTIONS}
+              </div>
             </div>
-            <div className="text-[11px] text-[#E8F0FC]">
-              Question {qIndex + 1} of {TOTAL_QUESTIONS}
-            </div>
-          </div>
 
-          <div className="flex items-center gap-3">
-            <span className="px-3 py-1 rounded-full bg-white/15 text-xs font-mono">
-              {mins}:{secs}
-            </span>
-            <button
-              type="button"
-              onClick={() => finishAndGenerateReport(messages)}
-              className="px-3.5 py-1.5 rounded-full bg-white text-[#003A9B] hover:bg-[#E8F0FC] text-xs font-bold font-heading"
-            >
-              End & Generate Report
-            </button>
-          </div>
-        </div>
-
-        {/* Chat Stream */}
-        <div className="flex-1 p-5 overflow-y-auto space-y-4 bg-[#F8FAFD]">
-          {messages.map((m, idx) => (
-            <div
-              key={idx}
-              className={`flex ${m.sender === 'user' ? 'justify-end' : 'justify-start'}`}
-            >
-              <div
-                className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-line shadow-xs ${
-                  m.sender === 'user'
-                    ? 'bg-[#2557A7] text-white rounded-br-none'
-                    : 'bg-white border border-[#E4E2E0] text-[#2D2D2D] rounded-bl-none'
-                }`}
+            <div className="flex items-center gap-3">
+              <span className="px-3 py-1 rounded-full bg-white/15 text-xs font-mono">
+                {mins}:{secs}
+              </span>
+              <button
+                type="button"
+                onClick={() => finishAndGenerateReport(messages)}
+                className="px-3.5 py-1.5 rounded-full bg-white text-[#003A9B] hover:bg-[#E8F0FC] text-xs font-bold font-heading"
               >
-                {m.sender === 'ai' && (
-                  <div className="text-[11px] font-bold text-[#2557A7] mb-1 font-heading">
-                    HireMate AI Interviewer
-                  </div>
-                )}
-                {m.text}
-              </div>
+                End & Generate Report
+              </button>
             </div>
-          ))}
+          </div>
 
-          {aiTyping && (
-            <div className="flex justify-start">
-              <div className="bg-white border border-[#E4E2E0] rounded-2xl px-4 py-3 text-xs text-[#6F6F6F] flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-[#2557A7] animate-bounce" />
-                <span className="w-2 h-2 rounded-full bg-[#2557A7] animate-bounce delay-75" />
-                <span className="w-2 h-2 rounded-full bg-[#2557A7] animate-bounce delay-150" />
-                <span className="ml-1">Analyzing response...</span>
+          {/* Chat Stream */}
+          <div className="flex-1 p-5 overflow-y-auto space-y-4 bg-[#F8FAFD]">
+            {messages.map((m, idx) => (
+              <div
+                key={idx}
+                className={`flex ${m.sender === 'user' ? 'justify-end' : 'justify-start'}`}
+              >
+                <div
+                  className={`max-w-[82%] rounded-2xl px-4 py-3 text-sm leading-relaxed whitespace-pre-line shadow-xs ${
+                    m.sender === 'user'
+                      ? 'bg-[#2557A7] text-white rounded-br-none'
+                      : 'bg-white border border-[#E4E2E0] text-[#2D2D2D] rounded-bl-none'
+                  }`}
+                >
+                  {m.sender === 'ai' && (
+                    <div className="text-[11px] font-bold text-[#2557A7] mb-1 font-heading">
+                      HireMate AI Interviewer
+                    </div>
+                  )}
+                  {m.text}
+                </div>
               </div>
+            ))}
+
+            {aiTyping && (
+              <div className="flex justify-start">
+                <div className="bg-white border border-[#E4E2E0] rounded-2xl px-4 py-3 text-xs text-[#6F6F6F] flex items-center gap-1.5">
+                  <span className="w-2 h-2 rounded-full bg-[#2557A7] animate-bounce" />
+                  <span className="w-2 h-2 rounded-full bg-[#2557A7] animate-bounce delay-75" />
+                  <span className="w-2 h-2 rounded-full bg-[#2557A7] animate-bounce delay-150" />
+                  <span className="ml-1">Analyzing response...</span>
+                </div>
+              </div>
+            )}
+            <div ref={chatEndRef} />
+          </div>
+
+          {/* Live captions of what the mic is hearing */}
+          {interim && (
+            <div className="px-4 py-2 bg-[#FFF7E6] border-t border-[#E4E2E0] text-xs text-[#6F6F6F] italic" aria-live="polite">
+              Hearing: {interim}
             </div>
           )}
-          <div ref={chatEndRef} />
+
+          {/* Input Bar */}
+          <form onSubmit={handleSendAnswer} className="p-3.5 bg-white border-t border-[#E4E2E0] flex items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleMic}
+              className={`p-2.5 rounded-full border transition-colors ${
+                stt.listening
+                  ? 'bg-[#C62828] text-white border-[#C62828] animate-pulse'
+                  : micOn
+                  ? 'border-[#2557A7] text-[#2557A7] hover:bg-[#E8F0FC]'
+                  : 'border-[#E4E2E0] text-[#6F6F6F] hover:bg-[#F3F2F1]'
+              }`}
+              title={micOn ? 'Microphone on — click to mute' : 'Microphone off — click to speak your answers'}
+              aria-pressed={micOn}
+            >
+              {micOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
+            </button>
+
+            <input
+              type="text"
+              value={userInput}
+              onChange={(e) => setUserInput(e.target.value)}
+              placeholder={
+                stt.listening
+                  ? 'Listening… speak your answer, then press Send'
+                  : 'Type your answer (include metrics & specific examples)...'
+              }
+              className="flex-1 px-4 py-2.5 rounded-full border border-[#E4E2E0] text-sm focus:outline-none focus:border-[#2557A7]"
+            />
+
+            <button
+              type="submit"
+              disabled={!userInput.trim() || aiTyping}
+              className="px-5 py-2.5 rounded-full bg-[#2557A7] hover:bg-[#1D4486] disabled:opacity-40 text-white text-xs font-semibold font-heading flex items-center gap-1.5"
+            >
+              Send <Send className="w-3.5 h-3.5" />
+            </button>
+          </form>
         </div>
 
-        {/* Input Bar */}
-        <form onSubmit={handleSendAnswer} className="p-3.5 bg-white border-t border-[#E4E2E0] flex items-center gap-2">
-          <button
-            type="button"
-            onClick={toggleVoiceMic}
-            className={`p-2.5 rounded-full border transition-colors ${
-              isListening
-                ? 'bg-[#C62828] text-white border-[#C62828]'
-                : 'border-[#E4E2E0] text-[#2557A7] hover:bg-[#E8F0FC]'
-            }`}
-            title="Speak answer (Web Speech API)"
-          >
-            {isListening ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
-          </button>
+        {/* Side panel: your camera + voice controls */}
+        <aside className="order-1 lg:order-2 space-y-3">
+          <InterviewCameraTile className="aspect-[4/3] w-full max-h-52 lg:max-h-none" />
 
-          <input
-            type="text"
-            value={userInput}
-            onChange={(e) => setUserInput(e.target.value)}
-            placeholder={isListening ? 'Listening... speak your answer' : 'Type your answer (include metrics & specific examples)...'}
-            className="flex-1 px-4 py-2.5 rounded-full border border-[#E4E2E0] text-sm focus:outline-none focus:border-[#2557A7]"
-          />
+          <div className="bg-white rounded-xl border border-[#E4E2E0] p-3.5 space-y-3">
+            <div className="flex items-center gap-2 text-xs font-semibold text-[#2D2D2D]" role="status" aria-live="polite">
+              {tts.speaking ? (
+                <>
+                  <Volume2 className="w-4 h-4 text-[#2557A7] animate-pulse" /> Interviewer is speaking…
+                </>
+              ) : stt.listening ? (
+                <>
+                  <Mic className="w-4 h-4 text-[#C62828] animate-pulse" /> Listening — speak your answer
+                </>
+              ) : (
+                <>
+                  <MessageSquare className="w-4 h-4 text-[#6F6F6F]" /> Your turn — type or use the mic
+                </>
+              )}
+            </div>
 
-          <button
-            type="submit"
-            disabled={!userInput.trim() || aiTyping}
-            className="px-5 py-2.5 rounded-full bg-[#2557A7] hover:bg-[#1D4486] disabled:opacity-40 text-white text-xs font-semibold font-heading flex items-center gap-1.5"
-          >
-            Send <Send className="w-3.5 h-3.5" />
-          </button>
-        </form>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={toggleVoice}
+                aria-pressed={voiceOn}
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg border text-[11px] font-semibold ${
+                  voiceOn ? 'border-[#2557A7] text-[#2557A7] bg-[#E8F0FC]' : 'border-[#E4E2E0] text-[#6F6F6F]'
+                }`}
+              >
+                {voiceOn ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+                AI voice {voiceOn ? 'on' : 'off'}
+              </button>
+              <button
+                type="button"
+                onClick={toggleMic}
+                aria-pressed={micOn}
+                className={`flex items-center justify-center gap-1.5 py-2 rounded-lg border text-[11px] font-semibold ${
+                  micOn ? 'border-[#2557A7] text-[#2557A7] bg-[#E8F0FC]' : 'border-[#E4E2E0] text-[#6F6F6F]'
+                }`}
+              >
+                {micOn ? <Mic className="w-3.5 h-3.5" /> : <MicOff className="w-3.5 h-3.5" />}
+                Mic {micOn ? 'on' : 'off'}
+              </button>
+            </div>
+
+            {tts.speaking && (
+              <button
+                type="button"
+                onClick={skipSpeaking}
+                className="w-full py-1.5 rounded-lg bg-[#F3F2F1] hover:bg-[#E4E2E0] text-[11px] font-semibold text-[#2D2D2D]"
+              >
+                Skip voice &amp; answer now
+              </button>
+            )}
+
+            {micNotice && (
+              <p className="text-[11px] leading-relaxed text-[#B45309] bg-[#D97706]/10 rounded-lg p-2">{micNotice}</p>
+            )}
+
+            <p className="text-[11px] leading-relaxed text-[#6F6F6F]">
+              Your video isn’t recorded or uploaded. Voice typing uses your browser’s speech service and works best in Chrome or Edge.
+            </p>
+          </div>
+        </aside>
       </div>
     );
   }
@@ -3370,6 +3848,11 @@ function InterviewReportView({
           <p className="text-xs text-[#6F6F6F] mt-1">
             Role: <strong>{report.role}</strong> ({report.experience}) • Duration: {report.duration} • Date: {report.date}
           </p>
+          {report.faceVerified && (
+            <span className="inline-flex items-center gap-1 mt-2 px-2.5 py-0.5 rounded-full bg-[#1B7F4B]/10 text-[#1B7F4B] text-[11px] font-bold font-heading">
+              <ShieldCheck className="w-3.5 h-3.5" /> Identity verified with Face ID
+            </span>
+          )}
         </div>
 
         <div className="flex items-center gap-4">
@@ -4645,13 +5128,30 @@ function TechBlogPage() {
 // ============================================================================
 // INTERVIEW BUDDY — 1:1 EXPERT MENTORSHIP ( /app/interview-buddy )
 // ============================================================================
-function InterviewBuddyPage({ usage, setUsage, bookedSessions, setBookedSessions, showToast }) {
+function InterviewBuddyPage({
+  activePlan,
+  buddyFreeLeft,
+  onRedeemBuddyFree,
+  usage,
+  setUsage,
+  bookedSessions,
+  setBookedSessions,
+  showToast,
+}) {
   const [bookingExpert, setBookingExpert] = useState(null);
   const [slotDate, setSlotDate] = useState('2026-12-10');
   const [slotTime, setSlotTime] = useState('06:00 PM IST');
 
-  const isFirstSessionDiscount = !usage.buddyDiscountUsed;
-  const currentPrice = isFirstSessionDiscount ? 499 : 999;
+  // Premium: 1 free 1:1 session each calendar month. It is used before any
+  // paid/discounted session, and does not use up the 50% first-session offer.
+  const hasFreePerk = (activePlan.buddyFreePerMonth || 0) > 0;
+  const useFreeCredit = buddyFreeLeft > 0;
+  const isFirstSessionDiscount = !useFreeCredit && !usage.buddyDiscountUsed;
+  const currentPrice = useFreeCredit ? 0 : isFirstSessionDiscount ? 499 : 999;
+
+  const nextReset = new Date();
+  nextReset.setMonth(nextReset.getMonth() + 1, 1);
+  const resetLabel = nextReset.toLocaleDateString('en-IN', { day: 'numeric', month: 'short' });
 
   const confirmBooking = () => {
     if (!bookingExpert) return;
@@ -4663,11 +5163,17 @@ function InterviewBuddyPage({ usage, setUsage, bookedSessions, setBookedSessions
         date: slotDate,
         time: slotTime,
         paid: currentPrice,
+        free: useFreeCredit,
       },
       ...prev,
     ]);
-    setUsage((prev) => ({ ...prev, buddyDiscountUsed: true }));
-    showToast(`1:1 Session booked with ${bookingExpert.name} for ₹${currentPrice}!`, 'success');
+    if (useFreeCredit) {
+      onRedeemBuddyFree();
+      showToast(`Free Premium session booked with ${bookingExpert.name}!`, 'success');
+    } else {
+      setUsage((prev) => ({ ...prev, buddyDiscountUsed: true }));
+      showToast(`1:1 Session booked with ${bookingExpert.name} for ₹${currentPrice}!`, 'success');
+    }
     setBookingExpert(null);
   };
 
@@ -4677,7 +5183,11 @@ function InterviewBuddyPage({ usage, setUsage, bookedSessions, setBookedSessions
       <div className="bg-gradient-to-r from-[#003A9B] to-[#2557A7] text-white rounded-xl p-6 sm:p-8 shadow-md flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="space-y-2">
           <span className="inline-block px-3 py-1 rounded-full bg-[#1B7F4B] text-white text-xs font-bold uppercase font-heading">
-            {isFirstSessionDiscount ? '50% OFF Your First Expert Session' : 'Standard Member Pricing'}
+            {useFreeCredit
+              ? 'Premium perk: 1 free session this month'
+              : isFirstSessionDiscount
+              ? '50% OFF Your First Expert Session'
+              : 'Standard Member Pricing'}
           </span>
           <h1 className="text-2xl sm:text-3xl font-bold">
             1:1 Live Mock Interviews with Industry Mentors
@@ -4690,16 +5200,44 @@ function InterviewBuddyPage({ usage, setUsage, bookedSessions, setBookedSessions
         <div className="bg-white/10 backdrop-blur rounded-xl p-4 text-center shrink-0 border border-white/20">
           <div className="text-xs text-[#E8F0FC]">Your Session Rate</div>
           <div className="flex items-baseline justify-center gap-2 mt-1">
-            {isFirstSessionDiscount && (
+            {(isFirstSessionDiscount || useFreeCredit) && (
               <span className="text-sm line-through text-white/60">₹999</span>
             )}
-            <span className="text-3xl font-bold font-heading">₹{currentPrice}</span>
+            <span className="text-3xl font-bold font-heading">{useFreeCredit ? 'FREE' : `₹${currentPrice}`}</span>
           </div>
           <div className="text-[11px] text-[#E8F0FC] mt-0.5">
-            {isFirstSessionDiscount ? '50% first-time discount applied' : 'Then ₹999/session'}
+            {useFreeCredit
+              ? 'Included with Premium'
+              : isFirstSessionDiscount
+              ? '50% first-time discount applied'
+              : 'Then ₹999/session'}
           </div>
         </div>
       </div>
+
+      {/* Premium monthly perk status */}
+      {hasFreePerk && (
+        <div
+          className={`rounded-xl border p-4 flex items-center gap-3 text-xs ${
+            useFreeCredit
+              ? 'bg-[#1B7F4B]/5 border-[#1B7F4B]/30 text-[#1B7F4B]'
+              : 'bg-white border-[#E4E2E0] text-[#6F6F6F]'
+          }`}
+        >
+          <Gift className="w-5 h-5 shrink-0" />
+          <span>
+            {useFreeCredit ? (
+              <>
+                <strong>Your free 1:1 session for this month is ready.</strong> Pick an expert below to book it at no cost.
+              </>
+            ) : (
+              <>
+                <strong className="text-[#2D2D2D]">You’ve used this month’s free 1:1 session.</strong> The next one unlocks on {resetLabel}. Extra sessions are billed normally.
+              </>
+            )}
+          </span>
+        </div>
+      )}
 
       {/* Booked Sessions Strip */}
       {bookedSessions.length > 0 && (
@@ -4709,7 +5247,7 @@ function InterviewBuddyPage({ usage, setUsage, bookedSessions, setBookedSessions
             {bookedSessions.map((b) => (
               <div key={b.id} className="p-3 rounded-lg bg-[#1B7F4B]/5 text-xs flex justify-between items-center">
                 <span><strong>{b.expertName}</strong> ({b.company}) • {b.date} at {b.time}</span>
-                <span className="font-bold text-[#1B7F4B]">Paid ₹{b.paid}</span>
+                <span className="font-bold text-[#1B7F4B]">{b.free ? 'Free (Premium)' : `Paid ₹${b.paid}`}</span>
               </div>
             ))}
           </div>
@@ -4750,17 +5288,19 @@ function InterviewBuddyPage({ usage, setUsage, bookedSessions, setBookedSessions
 
             <div className="pt-3 border-t border-[#E4E2E0] flex items-center justify-between">
               <div>
-                {isFirstSessionDiscount && (
+                {(isFirstSessionDiscount || useFreeCredit) && (
                   <span className="text-xs line-through text-[#6F6F6F] mr-1.5">₹999</span>
                 )}
-                <span className="text-base font-bold text-[#003A9B] font-heading">₹{currentPrice}</span>
+                <span className="text-base font-bold text-[#003A9B] font-heading">
+                  {useFreeCredit ? 'FREE' : `₹${currentPrice}`}
+                </span>
               </div>
               <button
                 type="button"
                 onClick={() => setBookingExpert(exp)}
                 className="px-4 py-2 rounded-full bg-[#2557A7] hover:bg-[#1D4486] text-white text-xs font-semibold font-heading"
               >
-                Book 1:1 Session
+                {useFreeCredit ? 'Book Free Session' : 'Book 1:1 Session'}
               </button>
             </div>
           </div>
@@ -4805,9 +5345,15 @@ function InterviewBuddyPage({ usage, setUsage, bookedSessions, setBookedSessions
 
             <div className="p-3.5 rounded-xl bg-[#E8F0FC] flex items-center justify-between text-xs">
               <span className="font-semibold text-[#003A9B]">
-                {isFirstSessionDiscount ? 'First Session 50% Discount Applied' : 'Standard Session Fee'}
+                {useFreeCredit
+                  ? 'Premium monthly free session applied'
+                  : isFirstSessionDiscount
+                  ? 'First Session 50% Discount Applied'
+                  : 'Standard Session Fee'}
               </span>
-              <span className="text-lg font-bold text-[#003A9B] font-heading">₹{currentPrice}</span>
+              <span className="text-lg font-bold text-[#003A9B] font-heading">
+                {useFreeCredit ? 'FREE' : `₹${currentPrice}`}
+              </span>
             </div>
 
             <button
@@ -4815,7 +5361,7 @@ function InterviewBuddyPage({ usage, setUsage, bookedSessions, setBookedSessions
               onClick={confirmBooking}
               className="w-full py-2.5 rounded-full bg-[#2557A7] text-white text-xs font-semibold font-heading"
             >
-              Confirm Booking (₹{currentPrice})
+              {useFreeCredit ? 'Confirm Free Booking' : `Confirm Booking (₹${currentPrice})`}
             </button>
           </div>
         )}
@@ -5053,10 +5599,43 @@ function ProfilePage({
 // ============================================================================
 // SETTINGS ( /app/settings )
 // ============================================================================
-function SettingsPage({ currentUser, onLogout, showToast }) {
+function SettingsPage({
+  currentUser,
+  onLogout,
+  showToast,
+  faceRecord,
+  faceVerifiedAt,
+  onFaceEnrolled,
+  onFaceVerified,
+  onFaceRemoved,
+}) {
   const [emailAlerts, setEmailAlerts] = useState(true);
   const [jobDigest, setJobDigest] = useState(true);
   const [confirmDelete, setConfirmDelete] = useState(false);
+
+  // Changing or deleting Face ID needs a fresh face check first, otherwise
+  // anyone on a logged-in device could swap in their own face.
+  const now = useNow(15000);
+  const [faceModal, setFaceModal] = useState(null); // { mode: 'enroll' | 'verify', then: 'rescan' | 'delete' | null }
+  const [confirmFaceDelete, setConfirmFaceDelete] = useState(false);
+  const faceFresh = Boolean(faceRecord) && faceVerifiedAt != null && now - faceVerifiedAt < VERIFY_TTL_MS;
+  const enrolledOn = faceRecord?.enrolledAt
+    ? new Date(faceRecord.enrolledAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' })
+    : '';
+
+  const requestFaceChange = (action) => {
+    if (action === 'delete') {
+      if (!faceFresh) {
+        setFaceModal({ mode: 'verify', then: 'delete' });
+        return;
+      }
+      setConfirmFaceDelete(true);
+      return;
+    }
+    // re-scan
+    if (!faceFresh) setFaceModal({ mode: 'verify', then: 'rescan' });
+    else setFaceModal({ mode: 'enroll', then: null });
+  };
 
   return (
     <div className="max-w-2xl mx-auto space-y-6 animate-fadeIn">
@@ -5064,6 +5643,92 @@ function SettingsPage({ currentUser, onLogout, showToast }) {
         <h1 className="text-xl font-bold text-[#003A9B]">Account Settings</h1>
 
         <div className="space-y-4 text-xs">
+          <div className="py-2 border-b border-[#E4E2E0] space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <div className="font-bold text-[#2D2D2D] flex items-center gap-1.5">
+                  <ScanFace className="w-4 h-4 text-[#2557A7]" /> Face ID
+                </div>
+                <div className="text-[#6F6F6F] mt-0.5">
+                  {faceRecord
+                    ? `Registered on ${enrolledOn}. Only this face can start interviews on your profile.`
+                    : 'Not set up. Register your face so only you can take interviews on your profile.'}
+                </div>
+                <div className="text-[#6F6F6F] mt-0.5">
+                  We store a numeric face template in this browser, not your photo. Video is never recorded.
+                </div>
+              </div>
+              <span
+                className={`shrink-0 px-3 py-1 rounded-full font-bold font-heading ${
+                  faceRecord ? 'bg-[#1B7F4B]/10 text-[#1B7F4B]' : 'bg-[#D97706]/10 text-[#B45309]'
+                }`}
+              >
+                {faceRecord ? 'Active' : 'Off'}
+              </span>
+            </div>
+
+            {confirmFaceDelete ? (
+              <div className="p-3 rounded-xl bg-[#C62828]/10 border border-[#C62828]/30 space-y-2">
+                <p className="text-[#2D2D2D]">
+                  Delete your Face ID? You will need to register again before your next interview.
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onFaceRemoved();
+                      setConfirmFaceDelete(false);
+                    }}
+                    className="px-4 py-1.5 rounded-full bg-[#C62828] text-white font-semibold font-heading"
+                  >
+                    Yes, delete face data
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmFaceDelete(false)}
+                    className="px-4 py-1.5 rounded-full bg-white border border-[#E4E2E0] font-semibold"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {faceRecord ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => requestFaceChange('rescan')}
+                      className="px-4 py-1.5 rounded-full border border-[#2557A7] text-[#2557A7] hover:bg-[#E8F0FC] font-semibold font-heading"
+                    >
+                      Re-scan my face
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => requestFaceChange('delete')}
+                      className="px-4 py-1.5 rounded-full border border-[#C62828] text-[#C62828] hover:bg-[#C62828]/10 font-semibold font-heading"
+                    >
+                      Delete face data
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setFaceModal({ mode: 'enroll', then: null })}
+                    className="px-4 py-1.5 rounded-full bg-[#2557A7] hover:bg-[#1D4486] text-white font-semibold font-heading"
+                  >
+                    Set up Face ID
+                  </button>
+                )}
+              </div>
+            )}
+            {faceRecord && !faceFresh && (
+              <p className="text-[11px] text-[#6F6F6F]">
+                Changing or deleting Face ID asks for a quick face check first.
+              </p>
+            )}
+          </div>
+
           <div className="flex items-center justify-between py-2 border-b border-[#E4E2E0]">
             <div>
               <div className="font-bold text-[#2D2D2D]">Interview Reminder Notifications</div>
@@ -5142,6 +5807,35 @@ function SettingsPage({ currentUser, onLogout, showToast }) {
           )}
         </div>
       </div>
+
+      <Modal
+        open={faceModal !== null}
+        onClose={() => setFaceModal(null)}
+        title={faceModal?.mode === 'enroll' ? 'Set up Face ID' : 'Verify it’s you'}
+      >
+        {faceModal && (
+          <FaceCapture
+            key={`${faceModal.mode}-${faceModal.then}`}
+            mode={faceModal.mode}
+            enrolled={faceRecord?.descriptors || []}
+            onSuccess={(result) => {
+              if (faceModal.mode === 'enroll') {
+                onFaceEnrolled(result);
+                setFaceModal(null);
+                return;
+              }
+              onFaceVerified(result);
+              const next = faceModal.then;
+              if (next === 'rescan') setFaceModal({ mode: 'enroll', then: null });
+              else {
+                setFaceModal(null);
+                if (next === 'delete') setConfirmFaceDelete(true);
+              }
+            }}
+            onCancel={() => setFaceModal(null)}
+          />
+        )}
+      </Modal>
     </div>
   );
 }
